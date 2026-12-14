@@ -317,6 +317,14 @@ details summary{cursor:pointer;color:var(--muted)}
           <p class="faint" id="tplMsg">Fill this in once we've read the bytes from a Bluetooth recording.</p>
           <div class="now"><span class="faint">Right now</span><code id="tplNow">—</code></div>
           <div class="tests" id="tests"></div>
+          <fieldset id="modeBox" hidden><legend>Colour mode command, sent before the first colour</legend>
+            <div class="seg" role="radiogroup">
+              <label><input type="radio" name="hsiMode" value="1">a1 01</label>
+              <label><input type="radio" name="hsiMode" value="3">a1 03</label>
+              <label><input type="radio" name="hsiMode" value="0">None</label>
+            </div>
+            <p class="faint" style="margin-top:8px">It takes the light out of an effect and back to colour. If Red does nothing, pick a1 03 and press Red again.</p>
+          </fieldset>
           <details id="tokDetails"><summary>Placeholders</summary>
             <dl class="tok">
               <dt>{h16le} {h16be}</dt><dd>Hue 0–359 as two bytes, low byte first or high byte first</dd>
@@ -407,7 +415,7 @@ const PAL = {
   fire:   {name: 'Fire',     hues: [0, 12, 25, 40, 355]},
   wheel:  {name: 'Spectrum', hues: [0, 60, 120, 180, 240, 300]}
 };
-const DEF = {palette: 'neon', pace: 'auto', flash: true, strobe: true, lo: 10, hi: 100, delay: 0, rate: 20, wmode: 'auto', tpl: '', target: '', extra: ''};
+const DEF = {hsiMode: 1, palette: 'neon', pace: 'auto', flash: true, strobe: true, lo: 10, hi: 100, delay: 0, rate: 20, wmode: 'auto', tpl: '', target: '', extra: ''};
 const st = {
   prefs: Object.assign({}, DEF, load()),
   ctx: null, song: null, an: null, show: null, playing: false, pos: 0, src: null, t0: 0,
@@ -735,7 +743,7 @@ function ui(){
   const ul = conn && st.proto === 'ulanzi' && !!st.target, tplOk = !!st.tok && !st.tokErr, ready = conn && (ul || (tplOk && !!st.target));
   $('#kCmd').textContent = st.drive ? 'Driving the light' : ul ? 'Ulanzi protocol, ready' : ready ? 'Ready, not driving' : tplOk ? 'Template set, no target' : 'Not set';
   const tm = $('#tplMsg'), tv = $('#tpl').value;
-  $('#tplRow').hidden = ul; $('#tokDetails').hidden = ul; tm.classList.toggle('err', !ul && !!st.tokErr);
+  $('#tplRow').hidden = ul; $('#tokDetails').hidden = ul; $('#modeBox').hidden = !ul; tm.classList.toggle('err', !ul && !!st.tokErr);
   tm.textContent = ul ? 'Built in for your Ulanzi: colour is ff a4 (hue, saturation), intensity is ff a2. No template needed.' : !tv.trim() ? "Fill this in once we've read the bytes from a Bluetooth recording." : st.tokErr ? st.tokErr : st.tok.length + ' bytes per colour.';
   $('#kSent').textContent = st.sent.toLocaleString();
   $('#kBt').textContent = st.env || 'Checking…';
@@ -839,25 +847,23 @@ async function inspect(){
     if (!chars.length) rows.push({svc: s.uuid, ch: null, can: [], val: ''});
     for (const c of chars) rows.push({svc: s.uuid, ch: c, can: props(c.properties), val: ''});
   }
-  if (rows.some(r => r.ch && /^0000fff2-/.test(r.ch.uuid))) {
+  const cmd = rows.find(r => r.ch && /^0000fff2-/.test(r.ch.uuid)), ans = rows.find(r => r.ch && /^0000fff1-/.test(r.ch.uuid));
+  const onAns = r => r.ch.addEventListener('characteristicvaluechanged', ev => { const b = new Uint8Array(ev.target.value.buffer), d = ulStatus(b); log('←', short(r.ch.uuid) + '  ' + hex(b) + (d ? '  (' + d + ')' : '')); });
+  if (cmd && /ulanzi/i.test(st.dev.name || '')) {
+    // Exactly what Ulanzi Connect does after connecting: listen on fff1, ask for status, then a8 02. No other reads or subscriptions.
+    st.proto = 'ulanzi'; st.ulMode = -1;
+    try {
+      if (ans) { await ans.ch.startNotifications(); onAns(ans); ans.on = true; log('·', 'Listening on 0xfff1'); }
+      await write(cmd.ch, UL.query()); log('→', 'Hello: status request  ' + hex(UL.query()));
+      await new Promise(r => setTimeout(r, 80));
+      await write(cmd.ch, UL.hello()); log('→', 'Hello  ' + hex(UL.hello())); lastSent = performance.now();
+      setTimeout(() => { if (st.server && st.server.connected && st.target) queue('q', UL.query(), 'q' + Date.now()); }, 2000);
+    } catch (e) { log('×', 'Hello failed: ' + e.message); }
+  } else if (cmd) {
     for (const r of rows) {
       const p = r.ch && r.ch.properties; if (!p || !(p.notify || p.indicate) || !/^0000(fff1|2a19)-/.test(r.ch.uuid)) continue;
-      try { await r.ch.startNotifications(); r.ch.addEventListener('characteristicvaluechanged', ev => { const b = new Uint8Array(ev.target.value.buffer), d = ulStatus(b); log('←', short(r.ch.uuid) + '  ' + hex(b) + (d ? '  (' + d + ')' : '')); }); r.on = true; log('·', 'Listening on ' + short(r.ch.uuid)); }
+      try { await r.ch.startNotifications(); onAns(r); r.on = true; log('·', 'Listening on ' + short(r.ch.uuid)); }
       catch (e) { log('×', 'Listening on ' + short(r.ch.uuid) + ' failed: ' + e.message); }
-    }
-    const cmd = rows.find(r => r.ch && /^0000fff2-/.test(r.ch.uuid));
-    if (/ulanzi/i.test(st.dev.name || '')) {
-      st.proto = 'ulanzi';
-      try {
-        await write(cmd.ch, UL.query()); log('→', 'Hello: status request  ' + hex(UL.query()));
-        await new Promise(r => setTimeout(r, 80));
-        await write(cmd.ch, UL.hello()); log('→', 'Hello  ' + hex(UL.hello())); lastSent = performance.now();
-      } catch (e) { log('×', 'Hello failed: ' + e.message); }
-    }
-    for (const r of rows) {
-      if (!r.ch || !r.ch.properties.read || !/^0000(fff1|2a19|2a24|2a26|2a27|2a28|2a29)-/.test(r.ch.uuid)) continue;
-      try { const v = await r.ch.readValue(), b = new Uint8Array(v.buffer), txt = String.fromCharCode(...b); r.val = /^00002a19-/.test(r.ch.uuid) && b.length ? b[0] + '%' : hex(b) + (b.length > 1 && /^[\x20-\x7e]+$/.test(txt) ? '  "' + txt + '"' : ''); log('·', short(r.ch.uuid) + (NAMES[short(r.ch.uuid)] ? ' ' + NAMES[short(r.ch.uuid)] : '') + ': ' + r.val); }
-      catch (e) { log('×', 'Read ' + short(r.ch.uuid) + ' failed: ' + e.message); }
     }
   }
   st.rows = rows;
@@ -891,7 +897,7 @@ function renderRows(){
   }).join('');
 }
 function report(){
-  const L = ['Light Lab report v5 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
+  const L = ['Light Lab report v6 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
   if (st.dev) L.push('Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Connected now: ' + (st.server && st.server.connected ? 'yes' : 'no'), 'Verdict: ' + VERDICT[st.verdict].text);
   else L.push('Device: none chosen yet');
   if (st.rows.length) {
@@ -956,6 +962,7 @@ function setTpl(){
 const UL = {
   frame: (c, d) => new Uint8Array([0xff, c, d.length, ...d, d.reduce((a, b) => a + b, 0) & 255, 0xaa]),
   query: () => UL.frame(0xa1, [0x30]),
+  mode: m => UL.frame(0xa1, [m]),
   hello: () => UL.frame(0xa8, [0x02]),
   colour: (h, s) => UL.frame(0xa4, [h >> 8, h & 255, s]),
   level: i => UL.frame(0xa2, [i]),
@@ -966,7 +973,7 @@ function ulStatus(b){
   const d = b.slice(3);
   return 'intensity ' + d[0] + '%, white ' + (d[1] << 8 | d[2]) + ' K, hue ' + (d[3] << 8 | d[4]) + '°, saturation ' + d[5] + '%, mode ' + d[7];
 }
-const SLOTS = ['hs', 'i', 'raw', 'q'], pend = {}, sentKey = {};
+const SLOTS = ['m', 'hs', 'i', 'raw', 'q'], pend = {}, sentKey = {};
 let sending = false, lastSent = 0, timer = 0, rateWin = [];
 function queue(slot, bytes, key){ if (!bytes) return; key = key || bytes.join(','); if (key === sentKey[slot] && !pend[slot]) return; pend[slot] = {bytes, key}; pump(); }
 function forget(){ for (const k of SLOTS) { delete sentKey[k]; pend[k] = null; } }
@@ -980,8 +987,9 @@ async function pump(){
   catch (e) { st.errors++; log('×', 'Write failed: ' + e.message); if (st.errors > 30 && st.drive) { st.drive = false; log('·', 'Stopped driving after 30 failed writes'); ui(); } }
   sending = false; pump();
 }
+function colourMode(){ const m = +st.prefs.hsiMode; if (m && st.ulMode !== m) { st.ulMode = m; return [UL.mode(m)]; } return []; }
 function driveState(s){
-  if (st.proto === 'ulanzi') { queue('hs', UL.colour(s.h, s.s), s.h + ',' + s.s); queue('i', UL.level(s.i), String(s.i)); }
+  if (st.proto === 'ulanzi') { const m = colourMode(); if (m.length) queue('m', m[0], 'm' + Date.now()); queue('hs', UL.colour(s.h, s.s), s.h + ',' + s.s); queue('i', UL.level(s.i), String(s.i)); }
   else if (st.tok) queue('raw', encode(st.tok, s));
 }
 async function write(ch, b){
@@ -1030,6 +1038,7 @@ function syncLook(){
   $('#lo').value = st.prefs.lo; $('#hi').value = st.prefs.hi; $('#loV').textContent = st.prefs.lo + '%'; $('#hiV').textContent = st.prefs.hi + '%';
   $('#delay').value = st.prefs.delay; $('#delayV').textContent = st.prefs.delay + ' ms';
   $('#rate').value = st.prefs.rate; $('#rateV').textContent = st.prefs.rate + ' a second';
+  const hm = document.querySelector('input[name=hsiMode][value="' + st.prefs.hsiMode + '"]'); if (hm) hm.checked = true;
   $('#wmode').value = st.prefs.wmode; $('#tpl').value = st.prefs.tpl; $('#extra').value = st.prefs.extra;
 }
 look.addEventListener('input', e => {
@@ -1043,6 +1052,7 @@ look.addEventListener('input', e => {
 $('#delay').addEventListener('input', e => { st.prefs.delay = +e.target.value; $('#delayV').textContent = st.prefs.delay + ' ms'; save(); ui(); });
 $('#rate').addEventListener('input', e => { st.prefs.rate = +e.target.value; $('#rateV').textContent = st.prefs.rate + ' a second'; save(); });
 $('#wmode').addEventListener('change', e => { st.prefs.wmode = e.target.value; save(); });
+$('#modeBox').addEventListener('change', e => { if (e.target.name === 'hsiMode') { st.prefs.hsiMode = +e.target.value; st.ulMode = -1; save(); log('·', 'Colour mode command set to ' + (st.prefs.hsiMode ? 'a1 0' + st.prefs.hsiMode : 'none')); } });
 $('#tpl').addEventListener('input', setTpl);
 $('#target').addEventListener('change', e => { const r = st.chars[+e.target.value]; st.target = r ? r.ch : null; if (r) { st.prefs.target = r.ch.uuid; save(); } ui(); });
 $('#loadBtn').addEventListener('click', () => $('#file').click());
@@ -1051,7 +1061,7 @@ $('#beatBtn').addEventListener('click', () => useBuffer('Test beat', testBeat())
 $('#playBtn').addEventListener('click', () => st.playing ? pause() : play());
 $('#connectBtn').addEventListener('click', connect);
 $('#topConnect').addEventListener('click', connect);
-$('#driveBtn').addEventListener('click', () => { st.drive = !st.drive; forget(); log('·', st.drive ? 'Driving the light' : 'Stopped driving'); ui(); });
+$('#driveBtn').addEventListener('click', () => { st.drive = !st.drive; forget(); st.ulMode = -1; log('·', st.drive ? 'Driving the light' : 'Stopped driving'); ui(); });
 $('#copyReport').addEventListener('click', e => copy(report(), e.currentTarget));
 $('#logCopy').addEventListener('click', e => copy(st.log.join('\n'), e.currentTarget));
 $('#logClear').addEventListener('click', () => { st.log = []; $('#log').textContent = ''; });
@@ -1089,7 +1099,7 @@ const TESTS = [['Red', 0, 100, 100], ['Green', 120, 100, 100], ['Blue', 240, 100
 $('#tests').innerHTML = TESTS.map((t, i) => '<button class="btn sm" type="button" data-i="' + i + '"><span class="sws"><i style="background:' + (t[3] ? css(t[1], t[2] / 100, 1) : '#000;outline:1px solid #666;outline-offset:-1px') + '"></i></span>' + t[0] + '</button>').join('');
 $('#tests').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const t = TESTS[+b.dataset.i];
-  if (st.proto === 'ulanzi') { sendOnce(t[3] ? [UL.colour(t[1], t[2]), UL.level(t[3])] : [UL.level(0)], t[0]); return; }
+  if (st.proto === 'ulanzi') { sendOnce(t[3] ? [...colourMode(), UL.colour(t[1], t[2]), UL.level(t[3]), UL.query()] : [UL.level(0)], t[0]); return; }
   if (!st.tok) { log('×', 'Write a template first'); return; }
   sendOnce(encode(st.tok, {h: t[1], s: t[2], i: t[3], rgb: rgb(t[1], t[2] / 100, t[3] / 100)}), t[0]);
 });

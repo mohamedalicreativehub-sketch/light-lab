@@ -891,7 +891,7 @@ function renderRows(){
   }).join('');
 }
 function report(){
-  const L = ['Light Lab report · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
+  const L = ['Light Lab report v5 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
   if (st.dev) L.push('Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Connected now: ' + (st.server && st.server.connected ? 'yes' : 'no'), 'Verdict: ' + VERDICT[st.verdict].text);
   else L.push('Device: none chosen yet');
   if (st.rows.length) {

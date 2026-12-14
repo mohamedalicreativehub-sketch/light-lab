@@ -259,14 +259,15 @@ pre{margin:0;max-height:260px;overflow:auto;padding:14px;background:#0a0a0a;bord
         <div class="card s5">
           <h2>Before you connect</h2>
           <ul class="steps">
-            <li><b>Light on, Ulanzi Connect closed</b> on both phones. The light may only take one connection at a time.</li>
+            <li><b>Light on, Ulanzi Connect closed</b> on both phones (swipe it away from recent apps). The light may only take one connection at a time.</li>
+            <li><b>Don't pair it in Bluetooth settings.</b> "Needs an app to connect" is normal: lights like this only connect through an app or this page. If you paired it, tap Forget.</li>
             <li><b>Chrome on the Mac.</b> Safari can't use Bluetooth from a page. The first time, macOS asks to let Chrome use Bluetooth: allow it.</li>
             <li><b>Connect light</b> and pick the Ulanzi from the list. If you can't tell which it is, switch the light off and on and watch which one disappears and comes back.</li>
             <li><b>Copy the report</b> below and send it to Claude. It says what to do next.</li>
           </ul>
         </div>
         <div class="card s12">
-          <div class="ch"><h2>Services</h2><span class="faint" id="svcNote"></span></div>
+          <div class="ch"><h2>Services</h2><span class="acts"><span class="faint" id="svcNote" style="align-self:center"></span><button class="btn sm" id="readVals" type="button" hidden>Read values</button></span></div>
           <div class="scroll" id="svcWrap" hidden><table class="stack">
             <thead><tr><th>Service</th><th>Characteristic</th><th>Can</th><th>Value</th></tr></thead>
             <tbody id="svcBody"></tbody>
@@ -340,7 +341,7 @@ details summary{cursor:pointer;color:var(--muted)}
           </dl>
         </div>
         <div class="card s7">
-          <div class="ch"><h2>Console</h2><span class="acts"><button class="btn sm" id="logCopy" type="button">Copy</button><button class="btn sm" id="logClear" type="button">Clear</button></span></div>
+          <div class="ch"><h2>Console</h2><span class="acts"><button class="btn sm" id="listen" type="button" disabled>Listen to the light</button><button class="btn sm" id="logCopy" type="button">Copy</button><button class="btn sm" id="logClear" type="button">Clear</button></span></div>
           <form class="row" id="rawForm">
             <div class="grow"><label class="lab" for="raw">Send raw bytes to the target, in hex</label><input type="text" id="raw" class="mono" placeholder="7e 00 05 03 ff 00 00 00 ef" spellcheck="false" autocomplete="off"></div>
             <button class="btn" type="submit">Send</button>
@@ -746,6 +747,8 @@ function ui(){
     ready ? 'Template ready. Try the colour buttons, then drive the light and play the show.' :
     !conn ? 'Connect the light first, then write the bytes for one colour.' : tplOk ? 'Choose the characteristic to send to.' : 'No command template yet, so the show plays on screen only.';
   $('#cSent').textContent = st.sent.toLocaleString(); $('#cErr').textContent = st.errors.toLocaleString();
+  $('#readVals').hidden = !(conn && st.rows.some(r => r.ch && r.ch.properties.read));
+  $('#listen').disabled = !(conn && st.rows.some(r => r.ch && (r.ch.properties.notify || r.ch.properties.indicate)));
 }
 
 /* ---------- Bluetooth ---------- */
@@ -787,21 +790,21 @@ function parseExtra(s){
 async function envCheck(){
   const el = $('#env'); let pp = null; try { pp = document.permissionsPolicy || document.featurePolicy; } catch (e) {}
   if (!navigator.bluetooth) { st.env = 'Not in this browser'; el.textContent = 'No Web Bluetooth in this browser. Use Chrome on your Mac or Android.'; ui(); return; }
-  if (pp && pp.allowsFeature && !pp.allowsFeature('bluetooth')) { st.env = 'Blocked in this frame'; el.textContent = 'Bluetooth is blocked inside this frame. Open the page directly in Chrome.'; ui(); return; }
+  if (window.top !== window && pp && pp.allowsFeature && !pp.allowsFeature('bluetooth')) { st.env = 'Blocked in this frame'; el.textContent = 'Bluetooth is blocked inside this frame. Open the page directly in Chrome.'; ui(); return; }
   let av = true; try { av = await navigator.bluetooth.getAvailability(); } catch (e) {}
   st.env = av ? 'Ready in this browser' : 'Off on this computer';
   el.textContent = av ? 'Bluetooth ready in this browser' : 'Bluetooth is off or missing on this computer'; ui();
 }
 async function connect(){
-  if (st.server && st.server.connected) { st.dev.gatt.disconnect(); return; }
+  if (st.server && st.server.connected) { st.userDisc = true; st.dev.gatt.disconnect(); return; }
   if (!navigator.bluetooth) { say('No Web Bluetooth in this browser. Open this page in Chrome on your Mac or Android phone.', true); return; }
   try {
     const dev = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: optional()});
     if (st.dev && st.dev !== dev) st.dev.removeEventListener('gattserverdisconnected', onGone);
     st.dev = dev; dev.addEventListener('gattserverdisconnected', onGone);
     say('Connecting to ' + (dev.name || 'the light') + '…'); log('·', 'Connecting to ' + (dev.name || dev.id));
-    st.server = await dev.gatt.connect();
-    log('·', 'Connected'); say('Connected. Reading services…'); ui();
+    st.server = await dev.gatt.connect(); st.connAt = performance.now();
+    log('·', 'Connected to ' + (dev.name || dev.id)); say('Connected. Reading services…'); ui();
     await inspect();
   } catch (e) {
     const m = String(e && e.message || e);
@@ -813,21 +816,23 @@ async function connect(){
     say(msg, true); log('×', msg); ui();
   }
 }
-function onGone(){ st.server = null; st.target = null; st.drive = false; log('·', 'Light disconnected'); say('Disconnected.'); fillTargets(); ui(); }
+function onGone(){
+  const secs = st.connAt ? ((performance.now() - st.connAt) / 1000).toFixed(1) : '', mine = st.userDisc;
+  st.userDisc = false; st.connAt = 0; st.server = null; st.target = null; st.drive = false;
+  const msg = mine ? 'Disconnected' : 'The light dropped the connection' + (secs ? ' after ' + secs + ' s' : '');
+  log('·', msg); say(mine ? 'Disconnected.' : msg + '. Press Copy report and paste it to Claude.', !mine);
+  fillTargets(); ui();
+}
 function say(msg, bad){ const el = $('#lightSub'); el.textContent = msg; el.classList.toggle('err', !!bad); }
 function props(p){ return [p.read && 'Read', p.write && 'Write', p.writeWithoutResponse && 'Write, no reply', p.notify && 'Notify', p.indicate && 'Indicate'].filter(Boolean); }
 async function inspect(){
-  let svcs = []; try { svcs = await st.server.getPrimaryServices(); } catch (e) { log('·', 'No readable services: ' + e.message); }
+  let svcs = []; try { svcs = await st.server.getPrimaryServices(); } catch (e) { log('×', 'Reading services failed: ' + e.message); }
+  log('·', svcs.length + (svcs.length === 1 ? ' service' : ' services') + ' visible');
   const rows = [];
   for (const s of svcs) {
-    let chars = []; try { chars = await s.getCharacteristics(); } catch (e) {}
+    let chars = []; try { chars = await s.getCharacteristics(); } catch (e) { log('×', 'Characteristics of ' + short(s.uuid) + ' failed: ' + e.message); }
     if (!chars.length) rows.push({svc: s.uuid, ch: null, can: [], val: ''});
-    for (const c of chars) {
-      const p = c.properties; let val = '';
-      if (p.read) { try { const v = await c.readValue(); const b = new Uint8Array(v.buffer); val = hex(b); const txt = String.fromCharCode(...b); if (b.length && /^[\x20-\x7e]+$/.test(txt)) val += '  "' + txt + '"'; } catch (e) { val = '—'; } }
-      if (p.notify || p.indicate) { try { await c.startNotifications(); c.addEventListener('characteristicvaluechanged', ev => log('←', short(c.uuid) + '  ' + hex(new Uint8Array(ev.target.value.buffer)))); } catch (e) {} }
-      rows.push({svc: s.uuid, ch: c, can: props(p), val});
-    }
+    for (const c of chars) rows.push({svc: s.uuid, ch: c, can: props(c.properties), val: ''});
   }
   st.rows = rows;
   const std = /^0000(1800|1801|180a|180f|1827|1828)-/, has = u => svcs.some(s => s.uuid === u), mesh = MESH.some(has);
@@ -843,10 +848,14 @@ function renderInspect(svcs, writable){
   $('#vText').textContent = V.text; $('#vBody').textContent = V.body;
   $('#fName').textContent = st.dev.name || 'No name'; $('#fSvc').textContent = svcs.length; $('#fW').textContent = writable.length;
   $('#fN').textContent = st.rows.filter(r => r.ch && (r.ch.properties.notify || r.ch.properties.indicate)).length;
-  say(V.text + '. Copy the report below and send it to Claude.', st.verdict === 'mesh' || st.verdict === 'telink');
+  const live = !!(st.server && st.server.connected);
+  say(V.text + (live ? '. Copy the report below and send it to Claude.' : ', then the light dropped the connection. Copy the report below and send it to Claude.'), !live || st.verdict === 'mesh' || st.verdict === 'telink');
   const ok = st.rows.length > 0; $('#svcWrap').hidden = !ok; $('#svcEmpty').hidden = ok;
   $('#svcEmpty').textContent = ok ? '' : "Connected, but none of the services this page asked for are on the light. Add the light's UUIDs under Extra services.";
   $('#svcNote').textContent = svcs.length + (svcs.length === 1 ? ' service' : ' services') + ' visible to this page';
+  renderRows(); showReport();
+}
+function renderRows(){
   $('#svcBody').innerHTML = st.rows.map(r => {
     const sn = short(r.svc), cn = r.ch ? short(r.ch.uuid) : '—';
     return '<tr><td data-l="Service"><span class="uuid" title="' + esc(r.svc) + '">' + esc(sn) + '</span>' + (NAMES[sn] ? '<br><span class="faint">' + esc(NAMES[sn]) + '</span>' : '') + '</td>' +
@@ -854,15 +863,23 @@ function renderInspect(svcs, writable){
       '<td data-l="Can">' + (r.can.length ? r.can.map(x => '<span class="pill">' + x + '</span>').join('') : '<span class="faint">—</span>') + '</td>' +
       '<td data-l="Value"><span class="uuid">' + (r.val ? esc(r.val) : '<span class="faint">—</span>') + '</span></td></tr>';
   }).join('');
-  const lines = ['Light Lab report · ' + new Date().toLocaleString(), 'Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Verdict: ' + V.text, 'Browser: ' + navigator.userAgent, '', 'Services visible to the page:'];
-  let last = '';
-  for (const r of st.rows) {
-    if (r.svc !== last) { lines.push('  ' + r.svc + (NAMES[short(r.svc)] ? '  (' + NAMES[short(r.svc)] + ')' : '')); last = r.svc; }
-    if (r.ch) lines.push('    ' + r.ch.uuid + '  [' + r.can.join(', ') + ']' + (r.val ? '  value ' + r.val : ''));
-  }
-  if (!st.rows.length) lines.push('  (none)');
-  st.report = lines.join('\n'); $('#report').textContent = st.report;
 }
+function report(){
+  const L = ['Light Lab report · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
+  if (st.dev) L.push('Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Connected now: ' + (st.server && st.server.connected ? 'yes' : 'no'), 'Verdict: ' + VERDICT[st.verdict].text);
+  else L.push('Device: none chosen yet');
+  if (st.rows.length) {
+    L.push('', 'Services visible to the page:'); let last = '';
+    for (const r of st.rows) {
+      if (r.svc !== last) { L.push('  ' + r.svc + (NAMES[short(r.svc)] ? '  (' + NAMES[short(r.svc)] + ')' : '')); last = r.svc; }
+      if (r.ch) L.push('    ' + r.ch.uuid + '  [' + r.can.join(', ') + ']' + (r.val ? '  value ' + r.val : ''));
+    }
+  }
+  if (st.log.length) L.push('', 'Log:', ...st.log.slice(-40).map(x => '  ' + x));
+  return L.join('\n');
+}
+function showReport(){ st.report = report(); $('#report').textContent = st.report; }
+
 function fillTargets(){
   const sel = $('#target'), conn = !!(st.server && st.server.connected);
   if (!conn || !st.chars.length) { sel.innerHTML = '<option value="">' + (conn ? 'Nothing writable found' : 'Connect the light first') + '</option>'; st.target = null; return; }
@@ -937,6 +954,7 @@ function log(kind, msg){
   const d = new Date(), t = d.toLocaleTimeString([], {hour12: false}) + '.' + String(d.getMilliseconds()).padStart(3, '0');
   st.log.push(t + '  ' + kind + ' ' + msg); if (st.log.length > 400) st.log.shift();
   const el = $('#log'); el.textContent = st.log.join('\n'); el.scrollTop = el.scrollHeight;
+  $('#report').textContent = report();
 }
 async function copy(text, btn){
   const old = btn.textContent;
@@ -985,13 +1003,13 @@ $('#playBtn').addEventListener('click', () => st.playing ? pause() : play());
 $('#connectBtn').addEventListener('click', connect);
 $('#topConnect').addEventListener('click', connect);
 $('#driveBtn').addEventListener('click', () => { st.drive = !st.drive; lastKey = ''; log('·', st.drive ? 'Driving the light' : 'Stopped driving'); ui(); });
-$('#copyReport').addEventListener('click', e => copy(st.report || $('#report').textContent, e.currentTarget));
+$('#copyReport').addEventListener('click', e => copy(report(), e.currentTarget));
 $('#logCopy').addEventListener('click', e => copy(st.log.join('\n'), e.currentTarget));
 $('#logClear').addEventListener('click', () => { st.log = []; $('#log').textContent = ''; });
 $('#extraForm').addEventListener('submit', e => {
   e.preventDefault(); const v = $('#extra').value, r = parseExtra(v);
   if (r.bad.length) { $('#extraMsg').textContent = 'Not a UUID: ' + r.bad.join(', '); $('#extraMsg').classList.add('err'); return; }
-  st.prefs.extra = v; save(); $('#extraMsg').classList.remove('err'); $('#extraMsg').textContent = r.ok.length + ' extra ' + (r.ok.length === 1 ? 'service' : 'services') + ' saved.';
+  st.prefs.extra = v; save(); st.userDisc = true; $('#extraMsg').classList.remove('err'); $('#extraMsg').textContent = r.ok.length + ' extra ' + (r.ok.length === 1 ? 'service' : 'services') + ' saved.';
   if (st.server && st.server.connected) st.dev.gatt.disconnect();
   connect();
 });
@@ -999,6 +1017,24 @@ $('#rawForm').addEventListener('submit', e => {
   e.preventDefault(); const r = parseTpl($('#raw').value);
   if (r.err || r.tok.some(x => typeof x !== 'number')) { log('×', 'Raw bytes only, in hex, e.g. 7e 00 05'); return; }
   sendOnce(new Uint8Array(r.tok), 'raw');
+});
+$('#readVals').addEventListener('click', async e => {
+  const btn = e.currentTarget; btn.disabled = true;
+  for (const r of st.rows) {
+    if (!r.ch || !r.ch.properties.read) continue;
+    try { const v = await r.ch.readValue(), b = new Uint8Array(v.buffer), txt = String.fromCharCode(...b); r.val = hex(b) + (b.length && /^[\x20-\x7e]+$/.test(txt) ? '  "' + txt + '"' : ''); }
+    catch (err) { r.val = 'failed: ' + err.message; log('×', 'Read ' + short(r.ch.uuid) + ' failed: ' + err.message); }
+  }
+  btn.disabled = false; renderRows(); showReport();
+});
+$('#listen').addEventListener('click', async () => {
+  let n = 0;
+  for (const r of st.rows) {
+    const p = r.ch && r.ch.properties; if (!p || !(p.notify || p.indicate) || r.on) continue;
+    try { await r.ch.startNotifications(); r.ch.addEventListener('characteristicvaluechanged', ev => log('←', short(r.ch.uuid) + '  ' + hex(new Uint8Array(ev.target.value.buffer)))); r.on = true; n++; }
+    catch (err) { log('×', 'Listening on ' + short(r.ch.uuid) + ' failed: ' + err.message); }
+  }
+  log('·', n ? 'Listening on ' + n + (n === 1 ? ' characteristic' : ' characteristics') : 'Nothing new to listen to');
 });
 const TESTS = [['Red', 0, 100, 100], ['Green', 120, 100, 100], ['Blue', 240, 100, 100], ['White', 0, 0, 100], ['Off', 0, 0, 0]];
 $('#tests').innerHTML = TESTS.map((t, i) => '<button class="btn sm" type="button" data-i="' + i + '"><span class="sws"><i style="background:' + (t[3] ? css(t[1], t[2] / 100, 1) : '#000;outline:1px solid #666;outline-offset:-1px') + '"></i></span>' + t[0] + '</button>').join('');

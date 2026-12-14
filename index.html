@@ -834,12 +834,24 @@ async function inspect(){
     if (!chars.length) rows.push({svc: s.uuid, ch: null, can: [], val: ''});
     for (const c of chars) rows.push({svc: s.uuid, ch: c, can: props(c.properties), val: ''});
   }
+  if (rows.some(r => r.ch && /^0000fff2-/.test(r.ch.uuid))) {
+    for (const r of rows) {
+      const p = r.ch && r.ch.properties; if (!p || !(p.notify || p.indicate) || !/^0000(fff1|2a19)-/.test(r.ch.uuid)) continue;
+      try { await r.ch.startNotifications(); r.ch.addEventListener('characteristicvaluechanged', ev => log('←', short(r.ch.uuid) + '  ' + hex(new Uint8Array(ev.target.value.buffer)))); r.on = true; log('·', 'Listening on ' + short(r.ch.uuid)); }
+      catch (e) { log('×', 'Listening on ' + short(r.ch.uuid) + ' failed: ' + e.message); }
+    }
+    for (const r of rows) {
+      if (!r.ch || !r.ch.properties.read || !/^0000(fff1|2a19|2a24|2a26|2a27|2a28|2a29)-/.test(r.ch.uuid)) continue;
+      try { const v = await r.ch.readValue(), b = new Uint8Array(v.buffer), txt = String.fromCharCode(...b); r.val = /^00002a19-/.test(r.ch.uuid) && b.length ? b[0] + '%' : hex(b) + (b.length > 1 && /^[\x20-\x7e]+$/.test(txt) ? '  "' + txt + '"' : ''); log('·', short(r.ch.uuid) + (NAMES[short(r.ch.uuid)] ? ' ' + NAMES[short(r.ch.uuid)] : '') + ': ' + r.val); }
+      catch (e) { log('×', 'Read ' + short(r.ch.uuid) + ' failed: ' + e.message); }
+    }
+  }
   st.rows = rows;
   const std = /^0000(1800|1801|180a|180f|1827|1828)-/, has = u => svcs.some(s => s.uuid === u), mesh = MESH.some(has);
   const writable = rows.filter(r => r.ch && (r.ch.properties.write || r.ch.properties.writeWithoutResponse));
   const custom = writable.filter(r => !std.test(r.svc) && r.svc !== TELINK);
   st.verdict = mesh && custom.length ? 'mixed' : mesh ? 'mesh' : has(TELINK) ? 'telink' : custom.length ? 'plain' : 'hidden';
-  st.chars = writable;
+  st.chars = custom;
   renderInspect(svcs, writable);
   fillTargets(); ui();
 }
@@ -884,7 +896,7 @@ function fillTargets(){
   const sel = $('#target'), conn = !!(st.server && st.server.connected);
   if (!conn || !st.chars.length) { sel.innerHTML = '<option value="">' + (conn ? 'Nothing writable found' : 'Connect the light first') + '</option>'; st.target = null; return; }
   sel.innerHTML = st.chars.map((r, i) => '<option value="' + i + '">' + esc(short(r.ch.uuid)) + ' in ' + esc(short(r.svc)) + ' · ' + r.can.join(', ') + '</option>').join('');
-  let i = st.chars.findIndex(r => r.ch.uuid === st.prefs.target); if (i < 0) i = 0;
+  let i = st.chars.findIndex(r => r.ch.uuid === st.prefs.target); if (i < 0) i = st.chars.findIndex(r => /^0000fff2-/.test(r.ch.uuid)); if (i < 0) i = 0;
   sel.value = String(i); st.target = st.chars[i].ch;
 }
 
@@ -1022,7 +1034,7 @@ $('#readVals').addEventListener('click', async e => {
   const btn = e.currentTarget; btn.disabled = true;
   for (const r of st.rows) {
     if (!r.ch || !r.ch.properties.read) continue;
-    try { const v = await r.ch.readValue(), b = new Uint8Array(v.buffer), txt = String.fromCharCode(...b); r.val = hex(b) + (b.length && /^[\x20-\x7e]+$/.test(txt) ? '  "' + txt + '"' : ''); }
+    try { const v = await r.ch.readValue(), b = new Uint8Array(v.buffer), txt = String.fromCharCode(...b); r.val = /^00002a19-/.test(r.ch.uuid) && b.length ? b[0] + '%' : hex(b) + (b.length > 1 && /^[\x20-\x7e]+$/.test(txt) ? '  "' + txt + '"' : ''); }
     catch (err) { r.val = 'failed: ' + err.message; log('×', 'Read ' + short(r.ch.uuid) + ' failed: ' + err.message); }
   }
   btn.disabled = false; renderRows(); showReport();

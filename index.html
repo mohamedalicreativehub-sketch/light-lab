@@ -259,8 +259,8 @@ pre{margin:0;max-height:260px;overflow:auto;padding:14px;background:#0a0a0a;bord
         <div class="card s5">
           <h2>Before you connect</h2>
           <ul class="steps">
-            <li><b>Light on, Ulanzi Connect closed</b> on both phones (swipe it away from recent apps). The light may only take one connection at a time.</li>
-            <li><b>Don't pair it in Bluetooth settings.</b> "Needs an app to connect" is normal: lights like this only connect through an app or this page. If you paired it, tap Forget.</li>
+            <li><b>Pair the light first.</b> Open Ulanzi Connect, let it connect once, then swipe the app away. That pairs the light with this phone; without it, the light drops the connection after ten seconds. The pairing stays, so this is a one-time step.</li>
+            <li><b>Ulanzi Connect closed</b> on both phones. The light takes one connection at a time, so close the app fully before you connect here.</li>
             <li><b>Chrome on the Mac.</b> Safari can't use Bluetooth from a page. The first time, macOS asks to let Chrome use Bluetooth: allow it.</li>
             <li><b>Connect light</b> and pick the Ulanzi from the list. If you can't tell which it is, switch the light off and on and watch which one disappears and comes back.</li>
             <li><b>Copy the report</b> below and send it to Claude. It says what to do next.</li>
@@ -895,7 +895,7 @@ function renderRows(){
   }).join('');
 }
 function report(){
-  const L = ['Light Lab report v7 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
+  const L = ['Light Lab report v8 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
   if (st.dev) L.push('Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Connected now: ' + (st.server && st.server.connected ? 'yes' : 'no'), 'Verdict: ' + VERDICT[st.verdict].text);
   else L.push('Device: none chosen yet');
   if (st.rows.length) {

@@ -319,11 +319,10 @@ details summary{cursor:pointer;color:var(--muted)}
           <div class="tests" id="tests"></div>
           <fieldset id="modeBox" hidden><legend>Colour mode command, sent before the first colour</legend>
             <div class="seg" role="radiogroup">
-              <label><input type="radio" name="hsiMode" value="1">a1 01</label>
-              <label><input type="radio" name="hsiMode" value="3">a1 03</label>
-              <label><input type="radio" name="hsiMode" value="0">None</label>
+              <label><input type="radio" name="cmode" value="3">a1 03, colour mode</label>
+              <label><input type="radio" name="cmode" value="0">None</label>
             </div>
-            <p class="faint" style="margin-top:8px">It takes the light out of an effect and back to colour. If Red does nothing, pick a1 03 and press Red again.</p>
+            <p class="faint" style="margin-top:8px">It takes the light out of an effect and back to colour. The light reports colour as mode 3.</p>
           </fieldset>
           <details id="tokDetails"><summary>Placeholders</summary>
             <dl class="tok">
@@ -415,7 +414,7 @@ const PAL = {
   fire:   {name: 'Fire',     hues: [0, 12, 25, 40, 355]},
   wheel:  {name: 'Spectrum', hues: [0, 60, 120, 180, 240, 300]}
 };
-const DEF = {hsiMode: 1, palette: 'neon', pace: 'auto', flash: true, strobe: true, lo: 10, hi: 100, delay: 0, rate: 20, wmode: 'auto', tpl: '', target: '', extra: ''};
+const DEF = {cmode: 3, palette: 'neon', pace: 'auto', flash: true, strobe: true, lo: 10, hi: 100, delay: 0, rate: 20, wmode: 'auto', tpl: '', target: '', extra: ''};
 const st = {
   prefs: Object.assign({}, DEF, load()),
   ctx: null, song: null, an: null, show: null, playing: false, pos: 0, src: null, t0: 0,
@@ -850,13 +849,12 @@ async function inspect(){
   const cmd = rows.find(r => r.ch && /^0000fff2-/.test(r.ch.uuid)), ans = rows.find(r => r.ch && /^0000fff1-/.test(r.ch.uuid));
   const onAns = r => r.ch.addEventListener('characteristicvaluechanged', ev => { const b = new Uint8Array(ev.target.value.buffer), d = ulStatus(b); log('←', short(r.ch.uuid) + '  ' + hex(b) + (d ? '  (' + d + ')' : '')); });
   if (cmd && /ulanzi/i.test(st.dev.name || '')) {
-    // Exactly what Ulanzi Connect does after connecting: listen on fff1, ask for status, then a8 02. No other reads or subscriptions.
+    // Listen on fff1 and ask for status, as Ulanzi Connect does. Its a8 02 greeting is left out: without the app's firmware check,
+    // which Chrome cannot reach, the light answers a8 02 with a challenge (bb b6 + 8 random bytes) and hangs up 9.8 s after connecting.
     st.proto = 'ulanzi'; st.ulMode = -1;
     try {
       if (ans) { await ans.ch.startNotifications(); onAns(ans); ans.on = true; log('·', 'Listening on 0xfff1'); }
-      await write(cmd.ch, UL.query()); log('→', 'Hello: status request  ' + hex(UL.query()));
-      await new Promise(r => setTimeout(r, 80));
-      await write(cmd.ch, UL.hello()); log('→', 'Hello  ' + hex(UL.hello())); lastSent = performance.now();
+      await write(cmd.ch, UL.query()); log('→', 'Hello: status request  ' + hex(UL.query())); lastSent = performance.now();
       setTimeout(() => { if (st.server && st.server.connected && st.target) queue('q', UL.query(), 'q' + Date.now()); }, 2000);
     } catch (e) { log('×', 'Hello failed: ' + e.message); }
   } else if (cmd) {
@@ -897,7 +895,7 @@ function renderRows(){
   }).join('');
 }
 function report(){
-  const L = ['Light Lab report v6 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
+  const L = ['Light Lab report v7 · ' + new Date().toLocaleString(), 'Page: ' + location.href, 'Browser: ' + navigator.userAgent];
   if (st.dev) L.push('Device: ' + (st.dev.name || '(no name)') + '  id ' + st.dev.id, 'Connected now: ' + (st.server && st.server.connected ? 'yes' : 'no'), 'Verdict: ' + VERDICT[st.verdict].text);
   else L.push('Device: none chosen yet');
   if (st.rows.length) {
@@ -987,7 +985,7 @@ async function pump(){
   catch (e) { st.errors++; log('×', 'Write failed: ' + e.message); if (st.errors > 30 && st.drive) { st.drive = false; log('·', 'Stopped driving after 30 failed writes'); ui(); } }
   sending = false; pump();
 }
-function colourMode(){ const m = +st.prefs.hsiMode; if (m && st.ulMode !== m) { st.ulMode = m; return [UL.mode(m)]; } return []; }
+function colourMode(){ const m = +st.prefs.cmode; if (m && st.ulMode !== m) { st.ulMode = m; return [UL.mode(m)]; } return []; }
 function driveState(s){
   if (st.proto === 'ulanzi') { const m = colourMode(); if (m.length) queue('m', m[0], 'm' + Date.now()); queue('hs', UL.colour(s.h, s.s), s.h + ',' + s.s); queue('i', UL.level(s.i), String(s.i)); }
   else if (st.tok) queue('raw', encode(st.tok, s));
@@ -1038,7 +1036,7 @@ function syncLook(){
   $('#lo').value = st.prefs.lo; $('#hi').value = st.prefs.hi; $('#loV').textContent = st.prefs.lo + '%'; $('#hiV').textContent = st.prefs.hi + '%';
   $('#delay').value = st.prefs.delay; $('#delayV').textContent = st.prefs.delay + ' ms';
   $('#rate').value = st.prefs.rate; $('#rateV').textContent = st.prefs.rate + ' a second';
-  const hm = document.querySelector('input[name=hsiMode][value="' + st.prefs.hsiMode + '"]'); if (hm) hm.checked = true;
+  const hm = document.querySelector('input[name=cmode][value="' + st.prefs.cmode + '"]'); if (hm) hm.checked = true;
   $('#wmode').value = st.prefs.wmode; $('#tpl').value = st.prefs.tpl; $('#extra').value = st.prefs.extra;
 }
 look.addEventListener('input', e => {
@@ -1052,7 +1050,7 @@ look.addEventListener('input', e => {
 $('#delay').addEventListener('input', e => { st.prefs.delay = +e.target.value; $('#delayV').textContent = st.prefs.delay + ' ms'; save(); ui(); });
 $('#rate').addEventListener('input', e => { st.prefs.rate = +e.target.value; $('#rateV').textContent = st.prefs.rate + ' a second'; save(); });
 $('#wmode').addEventListener('change', e => { st.prefs.wmode = e.target.value; save(); });
-$('#modeBox').addEventListener('change', e => { if (e.target.name === 'hsiMode') { st.prefs.hsiMode = +e.target.value; st.ulMode = -1; save(); log('·', 'Colour mode command set to ' + (st.prefs.hsiMode ? 'a1 0' + st.prefs.hsiMode : 'none')); } });
+$('#modeBox').addEventListener('change', e => { if (e.target.name === 'cmode') { st.prefs.cmode = +e.target.value; st.ulMode = -1; save(); log('·', 'Colour mode command set to ' + (st.prefs.cmode ? 'a1 0' + st.prefs.cmode : 'none')); } });
 $('#tpl').addEventListener('input', setTpl);
 $('#target').addEventListener('change', e => { const r = st.chars[+e.target.value]; st.target = r ? r.ch : null; if (r) { st.prefs.target = r.ch.uuid; save(); } ui(); });
 $('#loadBtn').addEventListener('click', () => $('#file').click());
